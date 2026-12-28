@@ -1,43 +1,32 @@
-const {supabaseAdmin, createUserClient} = require('../config/supabase');
+const { supabaseAdmin } = require('../config/supabase');
+const { getProfile } = require('../services/userservice');
 
-async function requireAdmin(req, res, next) {
+const requireAuth = async (req, res, next) => {
   const token = req.headers.authorization?.replace('Bearer ', '');
 
-  if (!token) return res.status(401).json({ error: 'No token' });
+  if (!token) return res.status(401).json({ error: 'No token provided' });
 
   const { data, error } = await supabaseAdmin.auth.getUser(token);
 
-  if (error || data.user.user_metadata.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin only' });
+  if (error || !data?.user) {
+    return res.status(401).json({ error: 'Invalid token' });
   }
 
   req.user = data.user;
   next();
-}
-
-const  requireAuth = async (req, res, next) => {
-  try {
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader) {
-      return res.status(401).json({ message: 'No token provided' });
-    }
-
-    const token = authHeader.replace('Bearer ', '');
-
-    const { data, error } = await supabaseAdmin.auth.getUser(token);
-
-    if (error || !data?.user) {
-      return res.status(401).json({ message: 'Invalid token' });
-    }
-
-    req.user = data.user; // 👈 user available in routes
-    next();
-  } catch (err) {
-    return res.status(401).json({ message: 'Unauthorized' });
-  }
 };
 
+// The role comes from the users table. Never read it from user_metadata:
+// Supabase lets every signed-in user edit their own user_metadata.
+const requireAdmin = [
+  requireAuth,
+  async (req, res, next) => {
+    const profile = await getProfile(req.user.id);
+    if (profile?.role !== 'admin') {
+      return res.status(403).json({ error: 'Admin only' });
+    }
+    next();
+  },
+];
 
-
-module.exports = {requireAdmin, requireAuth}
+module.exports = { requireAdmin, requireAuth };

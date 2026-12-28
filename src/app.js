@@ -34,14 +34,18 @@ app.get('/health', (req, res) => {
 });
 
 
-const { requireAdmin, requireAuth } = require('./middleware/middleware');
 const adminRoutes = require('./routes/adminroutes');
 const userRoutes = require('./routes/userRoutes');
 
 app.use('/admin', adminRoutes);
 app.use('/user', userRoutes);
 
-
+// Everything the routes throw ends up here, so clients always get JSON
+app.use((err, req, res, next) => {
+  const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : err.status || 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: err.message });
+});
 
 
 /* ------------------ Server ------------------ */

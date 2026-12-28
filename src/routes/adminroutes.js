@@ -36,6 +36,9 @@ router.put('/users/:id', requireAdmin, async (req, res) => {
 // 4. Delete User
 router.delete('/users/:id', requireAdmin, async (req, res) => {
   try {
+    if (req.params.id === req.user.id) {
+      throw new Error('You cannot delete your own account.');
+    }
     const result = await deleteUser(req.params.id);
     res.json(result);
   } catch (err) {

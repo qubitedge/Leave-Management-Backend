@@ -1,44 +1,38 @@
-const { supabaseAdmin } = require("../config/supabase");
+const { randomUUID } = require('node:crypto');
+const { supabaseAdmin } = require('../config/supabase');
 
-async function uploadVoiceAudio(fileBuffer, fileName) {
+const BUCKET = 'voice-audios';
+const EXTENSIONS = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3' };
 
-  const { data, error } = await supabaseAdmin.storage
-    .from("voice-audios")
-    .upload(`leave-audios/${fileName}`, fileBuffer, {
-      contentType: "audio/mpeg",
-      upsert: false
-    });
+async function uploadVoiceAudio(file) {
+  // The mobile app sends audio/m4a, which some browsers refuse to play. audio/mp4 is the standard name.
+  const contentType = /m4a|mp4/.test(file.mimetype) ? 'audio/mp4' : file.mimetype;
+  const fileName = `${randomUUID()}.${EXTENSIONS[contentType] ?? 'audio'}`;
+
+  const { error } = await supabaseAdmin.storage
+    .from(BUCKET)
+    .upload(`leave-audios/${fileName}`, file.buffer, { contentType, upsert: false });
 
   if (error) {
     throw new Error(error.message);
   }
 
-  // generate signed URL (private bucket)
-  const { data: urlData, error: urlError } =
-    await supabaseAdmin.storage
-      .from("voice-audios")
-      .createSignedUrl(`leave-audios/${fileName}`, 60 * 60);
-
-  if (urlError) {
-    throw new Error(urlError.message);
-  }
-
-  return urlData.signedUrl;
+  return { fileName, audioUrl: await getVoiceAudioUrl(fileName) };
 }
 
 async function getVoiceAudioUrl(fileName) {
-  const { data: urlData, error: urlError } = await supabaseAdmin.storage
-    .from("voice-audios")
+  const { data, error } = await supabaseAdmin.storage
+    .from(BUCKET)
     .createSignedUrl(`leave-audios/${fileName}`, 60 * 60);
 
-  if (urlError) {
-    throw new Error(urlError.message);
+  if (error) {
+    throw new Error(error.message);
   }
 
-  return urlData.signedUrl;
+  return data.signedUrl;
 }
 
 module.exports = {
   uploadVoiceAudio,
-  getVoiceAudioUrl
+  getVoiceAudioUrl,
 };

@@ -1,16 +1,47 @@
 const { supabaseAdmin } = require('../config/supabase');
 
+// The title decides the role and the approval level. Clients never choose them.
+const TITLES = {
+  'Faculty': { role: 'faculty', level: 1 },
+  'Associate Prof': { role: 'faculty', level: 1 },
+  'Assistant Prof': { role: 'faculty', level: 1 },
+  'HOD': { role: 'authority', level: 2 },
+  'Principal': { role: 'authority', level: 3 },
+  'Registrar': { role: 'authority', level: 4 },
+  'Admin': { role: 'admin', level: 100 },
+  'System Admin': { role: 'admin', level: 100 },
+};
+
+function accessFor(title) {
+  // Ignores case: some existing accounts were saved as "faculty"
+  const known = Object.keys(TITLES).find((t) => t.toLowerCase() === String(title).trim().toLowerCase());
+  if (!known) throw new Error(`Unknown title: ${title}`);
+  return TITLES[known];
+}
+
+async function getProfile(uid) {
+  const { data, error } = await supabaseAdmin
+    .from('users')
+    .select('uid, name, role, title, dept')
+    .eq('uid', uid)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+  return data;
+}
+
 async function createUserAsAdmin(payload) {
   const {
     name,
     email,
     password,
-    role,
     department,
     title,
     phone,
-    level,
   } = payload;
+  const { role, level } = accessFor(title);
 
   // 1️⃣ Create auth user
   const { data: authUser, error: authError } =
@@ -79,12 +110,14 @@ async function getAllUsers() {
 }
 
 async function updateUserMetadata(uid, payload) {
-  const { name, role, dept, title, phone, level } = payload;
+  const { name, dept, title, phone } = payload;
+  const { role, level } = title === undefined ? {} : accessFor(title);
 
   // 1. Update Auth Metadata
   const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(uid, {
     user_metadata: { name, role, dept, title, level },
-    phone: phone, // Updating phone in auth as well
+    // Staff sign in with their phone, so it has to be on the login and confirmed
+    ...(phone && { phone, phone_confirm: true }),
   });
 
   if (authError) {
@@ -105,27 +138,32 @@ async function updateUserMetadata(uid, payload) {
 }
 
 async function deleteUser(uid) {
-  // 1. Delete from Auth (this usually triggers cascading deletes if configured, 
-  // but we'll be explicit for safety)
-  const { error: authError } = await supabaseAdmin.auth.admin.deleteUser(uid);
-  if (authError) {
-    throw new Error(authError.message);
-  }
-
-  // 2. Delete from public.users
+  // Profile first: if the database refuses, the account is left untouched
+  // instead of losing its login and keeping its profile.
   const { error: dbError } = await supabaseAdmin
     .from('users')
     .delete()
     .eq('uid', uid);
 
   if (dbError) {
-    throw new Error(dbError.message);
+    throw new Error(
+      dbError.code === '23503'
+        ? 'This person has leave records, so the account cannot be deleted.'
+        : dbError.message
+    );
+  }
+
+  const { error: authError } = await supabaseAdmin.auth.admin.deleteUser(uid);
+  if (authError) {
+    throw new Error(authError.message);
   }
 
   return { success: true };
 }
 
 module.exports = {
+  accessFor,
+  getProfile,
   createUserAsAdmin,
   getAllUsers,
   updateUserMetadata,
