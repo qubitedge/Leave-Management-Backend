@@ -1,6 +1,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { accessFor, getProfile } = require('./userservice');
 const { uploadVoiceAudio } = require('./audioService');
+const { buildLetter, translateSpeech } = require('./letterService');
 const { notify } = require('./pushService');
 
 const LEAVE_TYPES = ['Casual', 'Medical', 'Vacation'];
@@ -51,7 +52,8 @@ async function canPlayAudio(uid, fileName) {
   return me?.role === 'admin' || isReviewer(me, leave);
 }
 
-async function applyForLeave(uid, { leave_type, from_date, to_date }, file) {
+/** Who is asking and who decides. Throws when the request is incomplete. */
+async function checkRequest(uid, { leave_type, from_date, to_date }, file) {
   if (!file) throw fail(400, 'An audio recording is required');
   if (!LEAVE_TYPES.includes(leave_type)) throw fail(400, 'Choose a leave type');
   if (!isDay(from_date) || !isDay(to_date)) throw fail(400, 'Choose the dates of your leave');
@@ -59,7 +61,22 @@ async function applyForLeave(uid, { leave_type, from_date, to_date }, file) {
 
   const me = await getProfile(uid);
   if (!me) throw fail(403, 'Your account is not set up yet');
-  const current_level = REVIEWED_BY[accessFor(me.title).level] ?? 2;
+  return { me, current_level: REVIEWED_BY[accessFor(me.title).level] ?? 2 };
+}
+
+/** The letter as it would be sent. Stores nothing. */
+async function previewLetter(uid, fields, file) {
+  const { me, current_level } = await checkRequest(uid, fields, file);
+  const speech = await translateSpeech(file);
+  return { speech, letter: buildLetter(me, current_level, fields, speech) };
+}
+
+/** `speech` is the text from the preview. Without it only the voice is sent. */
+async function applyForLeave(uid, fields, file) {
+  const { me, current_level } = await checkRequest(uid, fields, file);
+  const { leave_type, from_date, to_date } = fields;
+  const speech = String(fields.speech ?? '').trim();
+  if (speech.length > 2000) throw fail(400, 'The letter is too long. Please record again.');
 
   const { fileName } = await uploadVoiceAudio(file);
   const { id } = unwrap(await supabaseAdmin
@@ -72,6 +89,7 @@ async function applyForLeave(uid, { leave_type, from_date, to_date }, file) {
       current_level,
       voice_blob_name: fileName,
       status: 'pending',
+      ...(speech && { letter: buildLetter(me, current_level, fields, speech) }),
     })
     .select('id')
     .single());
@@ -148,4 +166,4 @@ async function deleteLeave(uid, id) {
   if (!deleted.length) throw fail(409, 'Only your own pending requests can be deleted');
 }
 
-module.exports = { canPlayAudio, applyForLeave, decideLeave, deleteLeave };
+module.exports = { canPlayAudio, previewLetter, applyForLeave, decideLeave, deleteLeave };

@@ -8,7 +8,7 @@ const { generateKeyPairSync, createVerify } = require('node:crypto');
 
 const PORT = 5999;
 const API = `http://127.0.0.1:${PORT}`;
-let fake, server, db, calls, failTable, googleAssertion;
+let fake, server, db, calls, failTable, googleAssertion, speech;
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 
 // Supabase insists on UUIDs, so names map to fixed ones.
@@ -19,6 +19,7 @@ const person = (name, title, role, dept) => ({ uid: id[name], title, role, dept,
 beforeEach(() => {
   calls = [];
   failTable = null;
+  speech = { status: 200, transcript: 'my mother is not well, I need leave' };
   db = {
     users: [
       person('admin', 'Admin', 'admin', 'Administration'),
@@ -56,6 +57,11 @@ function handle(req, res, body) {
     const name = req.headers.authorization.replace('Bearer ', '');
     if (!id[name]) return send(401, { message: 'invalid JWT' });
     return send(200, { id: id[name], user_metadata: metadataFor(name) });
+  }
+  // Sarvam: speech in, English text out
+  if (url.pathname === '/speech-to-text') {
+    calls.at(-1).key = req.headers['api-subscription-key'];
+    return send(speech.status, speech.status === 200 ? { transcript: speech.transcript } : { error: { message: 'Quota Exceeded' } });
   }
   if (url.pathname.startsWith('/auth/v1/admin/users')) return send(200, { id: id.fac2 });
   if (url.pathname.startsWith('/storage/v1/object/sign/')) return send(200, { signedURL: '/signed' });
@@ -102,8 +108,8 @@ before(async () => {
   });
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${fake.address().port}`;
-  // Sends anything meant for Google's push service to the fake instead
-  const redirect = `const f=globalThis.fetch;globalThis.fetch=(u,o)=>f(String(u?.url??u).replace('https://fcm.googleapis.com','${url}'),o)`;
+  // Sends anything meant for Google's push service or Sarvam to the fake instead
+  const redirect = `const f=globalThis.fetch;globalThis.fetch=(u,o)=>f(String(u?.url??u).replace(/https:..(fcm.googleapis.com|api.sarvam.ai)/,'${url}'),o)`;
   server = spawn(process.execPath, [path.join(__dirname, '../src/app.js')], {
     env: {
       ...process.env,
@@ -114,6 +120,7 @@ before(async () => {
         private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
         token_uri: `${url}/token`,
       }),
+      SARVAM_API_KEY: 'sarvam-key',
       PORT, SUPABASE_URL: url, SUPABASE_SERVICE_ROLE: 'x', SUPABASE_SERVICE_ROLE_KEY: 'x', SUPABASE_ANON_KEY: 'x',
     },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -319,4 +326,82 @@ test('the Google sign-in is signed with the service account key', async () => {
   const [head, claims, signature] = googleAssertion.split('.');
   assert.ok(createVerify('RSA-SHA256').update(`${head}.${claims}`).verify(publicKey, signature, 'base64url'));
   assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).iss, 'server@demo');
+});
+
+// ---- The voice as a letter ----
+
+const preview = (as, fields, blob = new Blob(['abc'], { type: 'audio/webm;codecs=opus' })) => {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) form.append(key, value);
+  if (blob) form.append('audio', blob, 'x.webm');
+  return fetch(`${API}/user/leaves/preview`, { method: 'POST', headers: { Authorization: `Bearer ${as}` }, body: form });
+};
+
+test('the preview is a full letter in English, and nothing is stored', async () => {
+  const res = await preview('fac', { ...DATES, name: 'Somebody Else', designation: 'Registrar' });
+  assert.equal(res.status, 200);
+  const result = await res.json();
+  assert.equal(result.speech, 'My mother is not well, I need leave.');
+  assert.deepEqual(result.letter, {
+    place: 'Vizianagaram',
+    date: new Date().toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' }),
+    to: ['The Head of the Department, CSE', 'JNTU-GV, Vizianagaram'],
+    subject: 'Request for medical leave from 4 January 2027 to 6 January 2027',
+    paragraphs: [
+      'I request medical leave from 4 January 2027 to 6 January 2027 (3 days).',
+      'My mother is not well, I need leave.',
+      'Kindly grant me leave for this period.',
+    ],
+    name: 'fac',
+    designation: 'Faculty, CSE',
+  });
+
+  const [asked] = sent('POST', '/speech-to-text');
+  assert.equal(asked.key, 'sarvam-key');
+  assert.match(asked.body, /name="mode"\r\n\r\ntranslate/);
+  assert.match(asked.body, /filename="[^"]+\.webm"\r\nContent-Type: audio\/webm\r\n/);
+  assert.equal(sent('POST', '/storage').length + sent('POST', '/rest').length, 0);
+});
+
+test('the letter is addressed to whoever decides', async () => {
+  for (const [who, to] of [['hodcse', 'The Principal'], ['principal', 'The Registrar'], ['registrar', 'The Administrator']]) {
+    assert.equal((await (await preview(who, DATES)).json()).letter.to[0], to, who);
+  }
+});
+
+test('one day of leave reads naturally', async () => {
+  const { letter } = await (await preview('fac', { ...DATES, to_date: DATES.from_date })).json();
+  assert.equal(letter.subject, 'Request for medical leave on 4 January 2027');
+  assert.equal(letter.paragraphs[0], 'I request medical leave on 4 January 2027 (1 day).');
+});
+
+test('no letter without words, and a clear answer when the speech service fails', async () => {
+  for (const transcript of ['', '  ', '...']) {
+    speech.transcript = transcript;
+    const res = await preview('fac', DATES);
+    assert.equal(res.status, 422, JSON.stringify(transcript));
+    assert.match((await res.json()).error, /record again/);
+  }
+  speech.status = 429;
+  const res = await preview('fac', DATES);
+  assert.equal(res.status, 503);
+  assert.doesNotMatch((await res.json()).error, /quota/i, 'staff cannot do anything about the quota');
+});
+
+test('bad previews never reach the speech service', async () => {
+  assert.equal((await preview('fac', { ...DATES, to_date: '2027-01-03' })).status, 400);
+  assert.equal((await preview('fac', DATES, null)).status, 400);
+  assert.equal((await preview('bad', DATES)).status, 401);
+  assert.equal(sent('POST', '/speech-to-text').length, 0);
+});
+
+test('sending saves the previewed letter; voice only saves none', async () => {
+  const { speech: words, letter } = await (await preview('fac', DATES)).json();
+  assert.equal((await apply('fac', { ...DATES, speech: words, letter: '{"name":"Somebody Else"}', name: 'Somebody Else' })).status, 201);
+  assert.deepEqual(db.leave_applications.at(-1).letter, letter);
+  assert.equal(sent('POST', '/speech-to-text').length, 1, 'the speech is not paid for twice');
+
+  assert.equal((await apply('fac', DATES)).status, 201);
+  assert.ok(!('letter' in db.leave_applications.at(-1)));
+  assert.equal((await apply('fac', { ...DATES, speech: 'a'.repeat(2001) })).status, 400);
 });

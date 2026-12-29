@@ -4,10 +4,15 @@ const { supabaseAdmin } = require('../config/supabase');
 const BUCKET = 'voice-audios';
 const EXTENSIONS = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3' };
 
-async function uploadVoiceAudio(file) {
+function audioFormat(file) {
   // The mobile app sends audio/m4a, which some browsers refuse to play. audio/mp4 is the standard name.
   const contentType = /m4a|mp4/.test(file.mimetype) ? 'audio/mp4' : file.mimetype;
-  const fileName = `${randomUUID()}.${EXTENSIONS[contentType] ?? 'audio'}`;
+  return { contentType, extension: EXTENSIONS[contentType] ?? 'audio' };
+}
+
+async function uploadVoiceAudio(file) {
+  const { contentType, extension } = audioFormat(file);
+  const fileName = `${randomUUID()}.${extension}`;
 
   const { error } = await supabaseAdmin.storage
     .from(BUCKET)
@@ -33,6 +38,7 @@ async function getVoiceAudioUrl(fileName) {
 }
 
 module.exports = {
+  audioFormat,
   uploadVoiceAudio,
   getVoiceAudioUrl,
 };

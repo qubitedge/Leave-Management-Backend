@@ -59,6 +59,9 @@ select setval('leave_applications_id_seq', 100);
 \i supabase/4_limit_reading.sql
 \i supabase/4_limit_reading.sql
 \endif
+\i supabase/5_letter.sql
+\i supabase/5_letter.sql
+update leave_applications set letter = '{"name":"fac_cse"}' where id = 1;
 
 -- Runs one statement as one person and returns its single value, or the error
 create function as_user(who text, statement text) returns text language plpgsql as $$
@@ -97,6 +100,10 @@ select check_that('HOD review list', as_user('hod_cse', $q$ select string_agg(l.
        check_that('Principal review list', as_user('principal', $q$ select string_agg(l.id::text || u.name, ',') from leave_applications l join users u on u.uid = l.faculty_id where l.current_level = 3 and l.status = 'pending' $q$), '3hod_cse'),
        check_that('HOD decision history', as_user('hod_cse', $q$ select string_agg(l.id::text || u.name, ',' order by l.id) from leave_approvals a join leave_applications l on l.id = a.application_id join users u on u.uid = l.faculty_id where a.decision_by = auth.uid() $q$), '6fac_ece,7fac_cse'),
        check_that('Registrar overview', as_user('registrar', $q$ select (select count(*) from users) || '/' || (select count(*) from leave_applications l join users u on u.uid = l.faculty_id) $q$), '11/8');
+
+-- A letter can be read by whoever can see its request
+select check_that(who || ' reads the letter', as_user(who, $q$ select letter ->> 'name' from leave_applications where id = 1 $q$), expected)
+from (values ('fac_cse', 'fac_cse'), ('hod_cse', 'fac_cse'), ('hod_ece', null), ('fac_ece', null)) t (who, expected);
 
 -- Nobody can give themselves a role
 select check_that('faculty cannot become admin', coalesce(as_user('fac_cse', $q$ update users set role = 'admin' where uid = auth.uid() returning role $q$), 'nothing changed'), 'nothing changed');

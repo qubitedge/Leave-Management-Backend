@@ -2,7 +2,7 @@ const express = require("express");
 const multer = require("multer");
 
 const { uploadVoiceAudio, getVoiceAudioUrl } = require("../services/audioService");
-const { canPlayAudio, applyForLeave, decideLeave, deleteLeave } = require("../services/leaveService");
+const { canPlayAudio, previewLetter, applyForLeave, decideLeave, deleteLeave } = require("../services/leaveService");
 const { registerDevice } = require("../services/pushService");
 const { requireAuth } = require("../middleware/middleware");
 
@@ -16,6 +16,10 @@ const upload = multer({
 
 router.post("/leaves", requireAuth, upload.single("audio"), async (req, res) => {
   res.status(201).json(await applyForLeave(req.user.id, req.body, req.file));
+});
+
+router.post("/leaves/preview", requireAuth, upload.single("audio"), async (req, res) => {
+  res.json(await previewLetter(req.user.id, req.body ?? {}, req.file));
 });
 
 router.post("/leaves/:id/decision", requireAuth, async (req, res) => {
